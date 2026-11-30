@@ -2261,9 +2261,24 @@ def _():
     assert all(7.0 <= x <= 13.0 for x in samples) and len(set(samples)) > 1
 
 
+# What each driver raises once its browser is gone (class name and text
+# measured 2026-11-27 by killing a local Chromium under each driver).
+_GONE_SHAPES = {
+    "playwright": ("TargetClosedError", "Page.content: Target page, context or browser has been closed"),
+    "puppeteer": ("NetworkError", "Protocol Error (Runtime.callFunctionOn): Session closed. "
+                                  "Most likely the page has been closed."),
+    "selenium": ("InvalidSessionIdException", "Message: invalid session id"),
+}
+
+
+def _gone(engine):
+    name, message = _GONE_SHAPES[engine]
+    return type(name, (Exception,), {})(message)
+
+
 class _FakeSession:
     def __init__(self, script):
-        self.script, self.closed, self.scrolls = script, False, 0
+        self.script, self.closed, self.scrolls, self.reads = script, False, 0, 0
 
     async def goto(self, url):
         step = self.script.pop("goto", None)
@@ -2275,6 +2290,10 @@ class _FakeSession:
         return self.script.get("url", "https://us.shein.com/pdsearch/dress/")
 
     async def content(self):
+        self.reads += 1
+        gone = self.script.get("gone")  # (engine, the read on which its browser is gone)
+        if gone and self.reads >= gone[1]:
+            raise _gone(gone[0])
         return self.script.get("html", "")
 
     async def gb_raw_data(self):
@@ -2391,6 +2410,50 @@ def _():
     _flow([{"url": "https://us.shein.com/risk/challenge?captcha_type=909", "challenge_passes": True, "raw": _real_gb()}],
           ["--max-results", "5"], pool=Pool())
     assert ("fail", False) not in calls, f"a PASSED challenge must not mark the exit as failing: {calls}"
+
+
+@check("page_flow: a browser that closes mid-run keeps the products gathered before it (exit 6, the round it died in failed), exits 5 with none, and never crashes (exit 1); a page that is only navigating is not a closed browser")
+def _():
+    # Live, 2026-11-27: with Chromium killed under the run, Selenium's
+    # InvalidSessionIdException and pyppeteer's "Session closed" escaped
+    # fetch_search's first page read and the run ended as a crash (exit 1).
+    import copy as _copy
+    few = _copy.deepcopy(_real_gb())
+    few["results"]["bffProductsInfo"]["products"] = few["results"]["bffProductsInfo"]["products"][:3]
+    for engine in _GONE_SHAPES:
+        rc, meta, eng = _flow([{"raw": few, "gone": (engine, 2)}], ["--max-results", "10", "--block-retries", "0"])
+        assert rc == output_writer.EXIT_PARTIAL, f"{engine}: a browser closed after page rows exited {rc}"
+        assert meta["product_count"] == 3 and meta["status"] == "partial" and meta["failed_pages"] == [2], (engine, meta)
+        rc, meta, eng = _flow([{"raw": few, "gone": (engine, 1)}], ["--block-retries", "0"])
+        assert rc == output_writer.EXIT_REMOTE_API_ERROR and meta is None, f"{engine}: closed before any row exited {rc}"
+        assert len(eng.sessions) == 1, f"{engine}: a closed browser must not be block-retried"
+        rc, meta, eng = _flow([{"html": "", "url": "https://us.shein.com/x-p-1.html", "gone": (engine, 1)}], product=True)
+        assert rc == output_writer.EXIT_REMOTE_API_ERROR, f"{engine}: a product page on a closed browser exited {rc}"
+    assert page_flow.browser_gone(page_flow.BrowserClosed("the CDP connection dropped"))
+    for message in ("Page.content: Unable to retrieve content because the page is navigating and changing the content.",
+                    "Execution context was destroyed, most likely because of a navigation.",
+                    "Page.goto: net::ERR_CONNECTION_CLOSED at https://us.shein.com/"):
+        assert not page_flow.browser_gone(Exception(message)), message
+
+
+@check("pyppeteer: a page read that never settles on a dropped CDP connection is a closed browser, not a hang")
+def _():
+    class _Conn:
+        _connected = False
+
+    class _Browser:
+        _connection = _Conn()
+
+    session = puppeteer_scraper._PyppeteerSession(None, _Browser(), owns_browser=False, args=None)
+    saved = puppeteer_scraper.READ_TIMEOUT_S
+    puppeteer_scraper.READ_TIMEOUT_S = 0.05
+    try:
+        asyncio.run(session._read(asyncio.sleep(60)))
+        raise AssertionError("a read that never settles returned")
+    except page_flow.BrowserClosed:
+        pass
+    finally:
+        puppeteer_scraper.READ_TIMEOUT_S = saved
 
 
 @check("parser failure: a served listing whose gbRawData states 500 products but parses to none exits 5 with stop_reason parser_found_nothing, never 4/empty; a listing stating 0 is still a genuine empty (4)")

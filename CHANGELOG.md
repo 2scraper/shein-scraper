@@ -16,6 +16,13 @@ rather than being a silent violation of that.
 - CI only: the scheduled canary now starts at 08:27 UTC (Mondays) instead of 06:41, so canaries that share one Scraping Browser profile no longer start at the same time and lock each other out.
 - CI only: the whole canary, free and paid jobs alike, now runs weekly (Mondays 06:41 UTC) and on a manual dispatch; the daily schedule is removed.
 
+### Fixed
+
+- A browser that closes mid-run no longer crashes the run or throws away the products already gathered.
+  > Behaviour change: such a run now exits **6** (partial, the products gathered before it written, the scroll round it died in listed in `failed_pages`) or **5** (`remote_api_error`, none gathered yet) instead of **1** (crash).
+
+  Measured 2026-11-27 by killing the local Chromium under each engine after the search page loaded: Selenium's `InvalidSessionIdException` and pyppeteer's "Session closed" escaped the first page read as an unhandled error. The shared fetch loop now treats a closed browser (Playwright's `TargetClosedError` too) as a transport failure, for listings and product pages, and does not block-retry it. pyppeteer's page reads are bounded (15 s), and a read still pending on a dropped connection counts as a closed browser instead of hanging. A page that is only navigating is handled as before.
+
 ## [0.2.0] — 2026-10-16
 
 > **Behaviour changes.**
