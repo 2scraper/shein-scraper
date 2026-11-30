@@ -21,7 +21,7 @@ rather than being a silent violation of that.
 - A browser that closes mid-run no longer crashes the run or throws away the products already gathered.
   > Behaviour change: such a run now exits **6** (partial, the products gathered before it written, the scroll round it died in listed in `failed_pages`) or **5** (`remote_api_error`, none gathered yet) instead of **1** (crash).
 
-  Measured 2026-11-27 by killing the local Chromium under each engine after the search page loaded: Selenium's `InvalidSessionIdException` and pyppeteer's "Session closed" escaped the first page read as an unhandled error. The shared fetch loop now treats a closed browser (Playwright's `TargetClosedError` too) as a transport failure, for listings and product pages, and does not block-retry it. pyppeteer's page reads are bounded (15 s), and a read still pending on a dropped connection counts as a closed browser instead of hanging. A page that is only navigating is handled as before.
+  Measured 2026-11-27 by killing the local Chromium under each engine after the search page loaded: Selenium's `InvalidSessionIdException` and pyppeteer's "Session closed" (or "Target closed", when the read was already in flight) escaped the first page read as an unhandled error. The shared fetch loop now treats a closed browser (Playwright's `TargetClosedError` too) as a transport failure, for listings and product pages, and does not block-retry it. pyppeteer's page reads are bounded (15 s), and a read still pending on a dropped connection counts as a closed browser instead of hanging. A page that is only navigating is handled as before.
 
 ## [0.2.0] — 2026-10-16
 

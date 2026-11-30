@@ -2268,6 +2268,8 @@ _GONE_SHAPES = {
     "puppeteer": ("NetworkError", "Protocol Error (Runtime.callFunctionOn): Session closed. "
                                   "Most likely the page has been closed."),
     "selenium": ("InvalidSessionIdException", "Message: invalid session id"),
+    # pyppeteer, when the browser dies with the read already in flight (2026-11-30)
+    "puppeteer-in-flight": ("NetworkError", "Protocol error Runtime.callFunctionOn: Target closed."),
 }
 
 
