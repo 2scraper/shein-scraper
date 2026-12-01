@@ -327,6 +327,13 @@ carry: listings from the page's embedded product data (`window.gbRawData`),
 product pages from their schema.org JSON-LD, so prices and ids are the
 site's own values.
 
+### Is there a SHEIN scraper API?
+
+No hosted API: this is a command-line tool you run yourself, and one command
+writes the rows to JSON or CSV with a `.meta.json` file beside them that
+records whether the run completed. To run it on a schedule, put the
+[Quick start](#quick-start) command in cron or a CI job.
+
 ### Is it legal to scrape us.shein.com?
 
 This is not legal advice. Scraping public pages is permitted in many
