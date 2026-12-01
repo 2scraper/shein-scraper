@@ -30,6 +30,7 @@ import argparse
 import asyncio
 import logging
 import random
+import re
 from pathlib import Path
 from typing import Any, List, Optional, Protocol
 
@@ -113,6 +114,40 @@ class Engine(Protocol):
     async def sleep(self, seconds: float) -> None: ...
 
 
+# What each driver raises once the browser behind it is gone, measured
+# 2026-11-27/30 by killing a local Chromium under each one. Over CDP Playwright
+# still reports the page open and the browser connected afterwards, so the
+# exception is the only sign. A page that is only navigating raises other
+# errors ("page is navigating", "Execution context was destroyed"), which
+# stay what they were.
+_BROWSER_GONE_TYPES = ("TargetClosedError", "InvalidSessionIdException")
+_BROWSER_GONE_RE = re.compile(
+    r"Target page, context or browser has been closed"        # Playwright
+    r"|Session closed\. Most likely the page has been closed"  # pyppeteer, between two calls
+    r"|Protocol error [\w.]+: Target closed"                   # pyppeteer, a call in flight
+    r"|invalid session id")                                    # Selenium
+
+
+class BrowserClosed(RuntimeError):
+    """Raised by an engine's bounded page read when the CDP connection has
+    dropped without the driver saying so."""
+
+
+def browser_gone(exc: BaseException) -> bool:
+    """True when `exc` means the browser itself is gone, not a busy page."""
+    return (isinstance(exc, BrowserClosed) or type(exc).__name__ in _BROWSER_GONE_TYPES
+            or bool(_BROWSER_GONE_RE.search(str(exc))))
+
+
+def _log_browser_closed(exc: BaseException, collected: int) -> None:
+    text = str(exc).strip()
+    detail = redact_credentials(text.splitlines()[0][:200]) if text else ""
+    log.error(
+        "The browser closed mid-run (%s: %s) — a transport failure, not an empty or blocked "
+        "page; keeping the %d products gathered before it.", type(exc).__name__, detail, collected,
+    )
+
+
 def _dump_path(out_path: str) -> str:
     return str(Path(out_path).with_suffix("")) + "_debug.html"
 
@@ -189,6 +224,7 @@ async def fetch_search(engine: Engine, args, start_url: str, proxy_pool: Optiona
     session, status, proxy = await _open_and_navigate(engine, args, start_url, proxy_pool, client)
     if session is None:
         return [], False, True, 0, False
+    blocked, merged, rounds, loop_done = False, [], 0, False
     try:
         blocked, status = await _gateway_checks(session, args, client, status, proxy_pool, proxy, search=True)
         scroll_error = False
@@ -196,7 +232,6 @@ async def fetch_search(engine: Engine, args, start_url: str, proxy_pool: Optiona
         merged: List[Product] = []
         stall = 0
         previous_count = -1
-        rounds = 0
         for round_num in range(args.max_scrolls + 1):
             rounds = round_num
             if args._rate_limited:
@@ -257,11 +292,14 @@ async def fetch_search(engine: Engine, args, start_url: str, proxy_pool: Optiona
             try:
                 await session.scroll()
             except Exception as exc:  # noqa: BLE001 — a scroll failure ends pagination, not the run
+                if browser_gone(exc):
+                    raise
                 log.warning("Scroll failed, stopping pagination early: %s", exc)
                 scroll_error = True
                 break
             await engine.sleep(jittered_delay(args.scroll_delay, args.delay_jitter))
 
+        loop_done = True
         final_html = await session.content()
         total = sp.total_result_count(final_html, raw_data=await session.gb_raw_data())
         args._total_results = total
@@ -275,6 +313,14 @@ async def fetch_search(engine: Engine, args, start_url: str, proxy_pool: Optiona
         if args.dump_html:
             Path(_dump_path(args.out)).write_text(final_html, encoding="utf-8")
         return merged, blocked, False, rounds, scroll_error
+    except Exception as exc:  # noqa: BLE001 — only a closed browser is handled here
+        if not browser_gone(exc):
+            raise
+        # A transport failure: exit 6 with the rows gathered so far, 5 with
+        # none — never a crash. The round it died in is the failed one; with
+        # every round done only the closing re-read was lost.
+        _log_browser_closed(exc, len(merged))
+        return merged[: args.max_results], blocked, True, rounds if loop_done else rounds - 1, not loop_done
     finally:
         await session.close()
 
@@ -310,6 +356,11 @@ async def fetch_product_page(engine: Engine, args, start_url: str, proxy_pool: O
         if not products and not blocked:
             log.warning("Product page rendered but no ProductGroup/Product JSON-LD was found — see shein_parser.py.")
         return products, blocked, False, 0, False
+    except Exception as exc:  # noqa: BLE001 — only a closed browser is handled here
+        if not browser_gone(exc):
+            raise
+        _log_browser_closed(exc, 0)
+        return [], False, True, 0, False
     finally:
         await session.close()
 
@@ -515,7 +566,7 @@ def init_run_state(args, budget_factory) -> None:
 
 
 __all__: List[Any] = [
-    "Engine", "PageSession", "fetch_search", "fetch_product_page", "run_attempts", "run_browser",
+    "BrowserClosed", "Engine", "PageSession", "browser_gone", "fetch_search", "fetch_product_page", "run_attempts", "run_browser",
     "run_scraper_api", "scrape_via_scraper_api", "finish", "init_run_state", "jittered_delay",
     "positive_int", "nonnegative_int", "nonnegative_float", "prefer_typed_target",
 ]
