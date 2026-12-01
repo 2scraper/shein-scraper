@@ -11,6 +11,8 @@ rather than being a silent violation of that.
 
 ### Changed
 
+- CI only: the offline-checks job runs on `ubuntu-24.04` instead of `ubuntu-latest`, which moved to Ubuntu 26.04, where `actions/setup-python` has no Python 3.9 build. 3.9 stays the supported floor.
+- Docker: the image installs `libatomic1` before Playwright. Recent Playwright releases' Node driver needs it to run `playwright install --with-deps` at all, and `python:3.11-slim` does not ship it, so the image build failed.
 - CI only: the scheduled canary now starts at 08:27 UTC (Mondays) instead of 06:41, so canaries that share one Scraping Browser profile no longer start at the same time and lock each other out.
 - CI only: the whole canary, free and paid jobs alike, now runs weekly (Mondays 06:41 UTC) and on a manual dispatch; the daily schedule is removed.
 
@@ -19,6 +21,10 @@ rather than being a silent violation of that.
 - A `--cdp-endpoint` run whose Scraping Browser session the provider closed during `--rate-limit-cooldown` (or between block retries) crashed with exit 1 ("Unhandled error"): Playwright's `TargetClosedError` and pyppeteer's builtin `ConnectionError` are not `RuntimeError`, the only error the shared loop catches around opening a page. Both engines now report it as exit 5, `stop_reason: remote_api_error`, with the endpoint's credentials redacted. When the driver sees the connection drop, the engine reconnects to the endpoint once before the retry instead of retrying in a dead browser.
 - `.env.example` said solving SHEIN's `/risk/challenge` was "opt-in, never automatic". With `TWOCAPTCHA_KEY` set it is automatic (`--solve-captcha` defaults to `when-blocked`), capped by `--max-solves`; the comment now says so and how to turn it off. It also pointed to a README section ("Local-first") that no longer exists.
 - Development: in a copy of the repo without `.git` (GitHub's "Download ZIP"), following README Quick start (`.venv/` plus a filled-in `.env`) made two smoke checks fail: the credential scanner flagged the local `.env`, and the private-notes check read `.venv/…/site-packages`. Without git, both scanners now walk the tree honouring `.gitignore`, which gives the same file list as `git ls-files` in a clone. `.env.example` and every tracked file are still scanned.
+- A browser that closes mid-run no longer crashes the run or throws away the products already gathered.
+  > Behaviour change: such a run now exits **6** (partial, the products gathered before it written, the scroll round it died in listed in `failed_pages`) or **5** (`remote_api_error`, none gathered yet) instead of **1** (crash).
+
+  Measured 2026-11-27 by killing the local Chromium under each engine after the search page loaded: Selenium's `InvalidSessionIdException` and pyppeteer's "Session closed" (or "Target closed", when the read was already in flight) escaped the first page read as an unhandled error. The shared fetch loop now treats a closed browser (Playwright's `TargetClosedError` too) as a transport failure, for listings and product pages, and does not block-retry it. pyppeteer's page reads are bounded (15 s), and a read still pending on a dropped connection counts as a closed browser instead of hanging. A page that is only navigating is handled as before.
 
 ## [0.2.0] — 2026-10-16
 

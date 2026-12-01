@@ -74,6 +74,10 @@ from scraper_api_client import TwoCaptchaClient
 ENGINE_NAME = "puppeteer"
 NAV_TIMEOUT_MS = 30_000
 READINESS_WAIT_S = 3.0
+# A page read is quick; past this the connection is checked. With the
+# browser killed between two calls, page.content() can never settle
+# (measured 2026-11-27).
+READ_TIMEOUT_S = 15.0
 
 log = logging.getLogger("puppeteer_scraper")
 
@@ -349,18 +353,31 @@ class _PyppeteerSession:
     async def url(self) -> str:
         return self.page.url
 
+    async def _read(self, awaitable):
+        """One bounded call into the page. A call still pending after
+        READ_TIMEOUT_S on a dropped CDP connection is a closed browser."""
+        try:
+            return await asyncio.wait_for(awaitable, READ_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            connection = getattr(self.browser, "_connection", None)
+            if connection is not None and not getattr(connection, "_connected", True):
+                raise page_flow.BrowserClosed("the CDP connection dropped") from None
+            raise
+
     async def content(self) -> str:
-        return await self.page.content()
+        return await self._read(self.page.content())
 
     async def gb_raw_data(self) -> Optional[dict]:
         try:
-            return await self.page.evaluate("() => window.gbRawData || null")
+            return await self._read(self.page.evaluate("() => window.gbRawData || null"))
         except Exception as exc:  # noqa: BLE001 — falls back to HTML extraction
+            if page_flow.browser_gone(exc):
+                raise
             log.debug("gbRawData read failed, will fall back to HTML extraction: %s", exc)
             return None
 
     async def scroll(self) -> None:
-        await self.page.evaluate("() => window.scrollBy(0, Math.max(Math.floor(window.innerHeight * 0.8), 600))")
+        await self._read(self.page.evaluate("() => window.scrollBy(0, Math.max(Math.floor(window.innerHeight * 0.8), 600))"))
 
     async def pass_risk_challenge(self, client: Optional[TwoCaptchaClient]) -> bool:
         return await _maybe_pass_risk_challenge(self.page, self.args, client)
